@@ -93,7 +93,7 @@ cd downloaded && sha256sum -c SHA256SUMS
 
 ```bash
 mkdir -p <host>/plugins
-cp plugin/build/libs/memshell-party-playframework-plugin-3.2.0.jar <host>/plugins/
+cp plugin/build/libs/memshell-party-playframework-plugin-1.0.0.jar <host>/plugins/
 ```
 
 宿主启动时插件目录默认是 `<启动目录>/plugins`，可用 `-Dmemshell.plugins.dir=...` 或环境变量
