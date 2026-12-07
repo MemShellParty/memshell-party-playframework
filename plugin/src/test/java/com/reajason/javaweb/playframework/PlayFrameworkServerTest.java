@@ -8,6 +8,7 @@ import com.reajason.javaweb.memshell.server.ToolMapping;
 import com.reajason.javaweb.memshell.spi.ServerMeta;
 import com.reajason.javaweb.memshell.spi.ServerProvider;
 import com.reajason.javaweb.playframework.injector.PlayHandlerInjector;
+import com.reajason.javaweb.playframework.injector.PlayNettyInjector;
 import com.reajason.javaweb.playframework.shell.PlayCommandShell;
 import com.reajason.javaweb.playframework.shell.PlayGodzillaShell;
 import net.bytebuddy.jar.asm.Opcodes;
@@ -33,13 +34,15 @@ class PlayFrameworkServerTest {
     private final PlayFrameworkServer server = new PlayFrameworkServer();
 
     @Test
-    void mapsBothPlayRuntimesToTheSameInjector() {
+    void mapsPlayShellTypesToTheirInjectors() {
         InjectorMapping mapping = server.getShellInjectorMapping();
 
         assertEquals(new HashSet<String>(Arrays.asList(
-                PlayShellTypes.AKKA_HANDLER, PlayShellTypes.PEKKO_HANDLER)), mapping.getSupportedShellTypes());
+                PlayShellTypes.AKKA_HANDLER, PlayShellTypes.PEKKO_HANDLER,
+                PlayShellTypes.NETTY_HANDLER)), mapping.getSupportedShellTypes());
         assertEquals(PlayHandlerInjector.class.getName(), mapping.getInjector(PlayShellTypes.AKKA_HANDLER));
         assertEquals(PlayHandlerInjector.class.getName(), mapping.getInjector(PlayShellTypes.PEKKO_HANDLER));
+        assertEquals(PlayNettyInjector.class.getName(), mapping.getInjector(PlayShellTypes.NETTY_HANDLER));
     }
 
     @Test
@@ -69,6 +72,10 @@ class PlayFrameworkServerTest {
 
         assertTrue(names.contains("handle"));
         assertTrue(names.contains("matches"));
+        assertTrue(server.getShellMethodContracts(PlayShellTypes.NETTY_HANDLER).stream()
+                .map(MethodSignature::getName)
+                .collect(Collectors.toSet())
+                .containsAll(Arrays.asList("channelRead", "handle", "matches")));
         assertEquals(MethodContracts.CONSERVATIVE, server.getShellMethodContracts("NoSuchHandler"));
     }
 
@@ -94,8 +101,10 @@ class PlayFrameworkServerTest {
     private static void assertShellMapping(ToolMapping mapping, Class<?> shell) {
         assertNotNull(mapping);
         assertEquals(new HashSet<String>(Arrays.asList(
-                PlayShellTypes.AKKA_HANDLER, PlayShellTypes.PEKKO_HANDLER)), mapping.getSupportedShellTypes());
+                PlayShellTypes.AKKA_HANDLER, PlayShellTypes.PEKKO_HANDLER,
+                PlayShellTypes.NETTY_HANDLER)), mapping.getSupportedShellTypes());
         assertEquals(shell.getName(), mapping.getShellClassMap().get(PlayShellTypes.AKKA_HANDLER));
         assertEquals(shell.getName(), mapping.getShellClassMap().get(PlayShellTypes.PEKKO_HANDLER));
+        assertEquals(shell.getName(), mapping.getShellClassMap().get(PlayShellTypes.NETTY_HANDLER));
     }
 }

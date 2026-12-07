@@ -79,6 +79,8 @@ public final class PlayHandlerInjector implements InvocationHandler {
     private volatile Method promiseSuccess;
     private volatile Method promiseCompleteWith;
     private int replaced;
+    private int alreadyInstalled;
+    private String nettyProvider;
     private boolean failureLogged;
 
     public PlayHandlerInjector() {
@@ -86,6 +88,10 @@ public final class PlayHandlerInjector implements InvocationHandler {
             inject();
         } catch (Throwable e) {
             log(e);
+            if (e instanceof RuntimeException) {
+                throw (RuntimeException) e;
+            }
+            throw new IllegalStateException("Play handler injector failed: " + e, e);
         }
     }
 
@@ -107,12 +113,48 @@ public final class PlayHandlerInjector implements InvocationHandler {
             targetLoader = PlayHandlerInjector.class.getClassLoader();
         }
         shell = loadShell();
+        nettyProvider = configuredProvider();
         scan();
         if (materializer == null && actorSystem != null) {
             materializer = materializerFrom(actorSystem);
         }
+        // Play's Netty backend never runs requests through an Akka/Pekko MapAsync stage, so the
+        // old behaviour (log 0 stages, return success) left an invisible, dead shell. Fail loudly
+        // instead of accepting an injector that can never be reached.
+        if (nettyProvider != null) {
+            throw new IllegalStateException("Play is configured for its Netty backend "
+                    + "(play.server.provider=" + nettyProvider + "); requests never cross an "
+                    + "Akka/Pekko MapAsync stage. Use shellType NettyHandler instead.");
+        }
+        if (replaced == 0 && alreadyInstalled == 0) {
+            throw new IllegalStateException("Play handler was not installed: no Akka/Pekko "
+                    + "MapAsync stage carrying HttpRequest was found. If the target runs Play's "
+                    + "Netty backend, use shellType NettyHandler instead.");
+        }
         System.out.println("[playframework] injected into " + replaced + " MapAsync stage(s)"
+                + (alreadyInstalled > 0 ? ", " + alreadyInstalled + " already installed" : "")
                 + (materializer == null ? " (materializer not found)" : ""));
+    }
+
+    /**
+     * Returns the configured provider when it selects Play's Netty backend. Resolved
+     * reflectively because the plugin must not depend on typesafe-config at compile time.
+     */
+    private String configuredProvider() {
+        try {
+            Class<?> factory = Class.forName("com.typesafe.config.ConfigFactory", true, targetLoader);
+            Object config = factory.getMethod("load").invoke(null);
+            Object value = config.getClass().getMethod("getString", String.class)
+                    .invoke(config, "play.server.provider");
+            if (value == null) {
+                return null;
+            }
+            String provider = value.toString();
+            return provider.toLowerCase(java.util.Locale.ENGLISH).indexOf("netty") >= 0
+                    ? provider : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     private Object loadShell() throws Exception {
@@ -213,7 +255,15 @@ public final class PlayHandlerInjector implements InvocationHandler {
             }
             f.setAccessible(true);
             Object original = f.get(stage);
-            if (original == null || Proxy.isProxyClass(original.getClass())) {
+            if (original == null) {
+                return;
+            }
+            if (Proxy.isProxyClass(original.getClass())) {
+                // A later instantiation (static initializer plus the delivery caller) sees the
+                // proxy installed by the first one; that is success, not a zero-stage miss.
+                if (Proxy.getInvocationHandler(original) instanceof PlayHandlerInjector) {
+                    alreadyInstalled++;
+                }
                 return;
             }
             Class<?> functionType = f.getType();

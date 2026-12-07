@@ -42,6 +42,7 @@ class PlayframeworkShellIntegrationTest {
     private static final String COMMAND = "Command";
     private static final String AKKA_HANDLER = "AkkaHandler";
     private static final String PEKKO_HANDLER = "PekkoHandler";
+    private static final String NETTY_HANDLER = "NettyHandler";
 
     private static final String GODZILLA_PASS = "playpass";
     private static final String GODZILLA_KEY = "playkey1";
@@ -65,7 +66,15 @@ class PlayframeworkShellIntegrationTest {
     static Stream<Arguments> ranges() {
         return Stream.of(
                 Arguments.of("play2", "playframework.range2.classpath", AKKA_HANDLER),
-                Arguments.of("play3", "playframework.range3.classpath", PEKKO_HANDLER));
+                Arguments.of("play3", "playframework.range3.classpath", PEKKO_HANDLER),
+                Arguments.of("play2-netty", "playframework.range2netty.classpath", NETTY_HANDLER),
+                Arguments.of("play3-netty", "playframework.range3netty.classpath", NETTY_HANDLER));
+    }
+
+    static Stream<Arguments> nettyRanges() {
+        return Stream.of(
+                Arguments.of("play2-netty", "playframework.range2netty.classpath"),
+                Arguments.of("play3-netty", "playframework.range3netty.classpath"));
     }
 
     @Test
@@ -75,20 +84,22 @@ class PlayframeworkShellIntegrationTest {
         assertTrue(generator.getSupportedTools().contains(GODZILLA));
         assertTrue(generator.getSupportedTools().contains(COMMAND));
         assertEquals(
-                Arrays.asList(AKKA_HANDLER, PEKKO_HANDLER),
+                Arrays.asList(AKKA_HANDLER, PEKKO_HANDLER, NETTY_HANDLER),
                 generator.getShellTypeCatalog().getShellTypes(SERVER, GODZILLA));
         assertEquals(
-                Arrays.asList(AKKA_HANDLER, PEKKO_HANDLER),
+                Arrays.asList(AKKA_HANDLER, PEKKO_HANDLER, NETTY_HANDLER),
                 generator.getShellTypeCatalog().getShellTypes(SERVER, COMMAND));
     }
 
     @Test
     void serverRaisesTargetToJava8AndUsesPlayPackage() {
-        MemShellResult result = generator(GODZILLA, AKKA_HANDLER, godzillaParams());
+        for (String shellType : Arrays.asList(AKKA_HANDLER, PEKKO_HANDLER, NETTY_HANDLER)) {
+            MemShellResult result = generator(GODZILLA, shellType, godzillaParams());
 
-        assertEquals(52, classVersion(result.getInjectorBytes()));
-        assertEquals(52, classVersion(result.getShellBytes()));
-        assertTrue(result.getShellClassName().startsWith("play.core.server."), result.getShellClassName());
+            assertEquals(52, classVersion(result.getInjectorBytes()), shellType);
+            assertEquals(52, classVersion(result.getShellBytes()), shellType);
+            assertTrue(result.getShellClassName().startsWith("play.core.server."), result.getShellClassName());
+        }
     }
 
     @ParameterizedTest(name = "{0} godzilla")
@@ -111,9 +122,7 @@ class PlayframeworkShellIntegrationTest {
     @MethodSource("ranges")
     void commandShellExecutes(String name, String classpathProperty, String shellType) throws Exception {
         try (PlayRange range = PlayRange.start(System.getProperty(classpathProperty))) {
-            Map<String, Object> params = new LinkedHashMap<String, Object>();
-            params.put("paramName", COMMAND_PARAM);
-            MemShellResult result = generator(COMMAND, shellType, params);
+            MemShellResult result = generator(COMMAND, shellType, commandParams());
             inject(range, result);
             assertEquals("ok", get(range.baseUrl() + "/health").body, range.output());
 
@@ -127,6 +136,71 @@ class PlayframeworkShellIntegrationTest {
             assertEquals(200, query.status, range.output());
             assertTrue(query.body.contains("query-ok"), "query response: " + query.body + "\n" + range.output());
         }
+    }
+
+    /**
+     * The backend mismatch that issue #1 reported: the old injector logged
+     * "injected into 0 MapAsync stage(s)" and the delivery endpoint still answered 200.
+     */
+    @Test
+    void selectingNettyHandlerOnAnAkkaBackendFailsLoudly() throws Exception {
+        try (PlayRange range = PlayRange.start(System.getProperty("playframework.range2.classpath"))) {
+            MemShellResult result = generator(COMMAND, NETTY_HANDLER, commandParams());
+            Response response = deliver(range, result);
+
+            assertEquals(500, response.status,
+                    "a Netty injector must not report success on an Akka HTTP range\n"
+                            + response.body + "\n" + range.output());
+            assertTrue(response.body.contains("Netty"),
+                    "failure must name the Netty backend: " + response.body + "\n" + range.output());
+        }
+    }
+
+    @Test
+    void selectingAkkaHandlerOnANettyBackendFailsLoudly() throws Exception {
+        try (PlayRange range = PlayRange.start(
+                System.getProperty("playframework.range2netty.classpath"))) {
+            MemShellResult result = generator(COMMAND, AKKA_HANDLER, commandParams());
+            Response response = deliver(range, result);
+
+            assertEquals(500, response.status,
+                    "an Akka injector must not report success on a Netty range\n"
+                            + response.body + "\n" + range.output());
+            assertTrue(response.body.contains(NETTY_HANDLER),
+                    "failure must point at NettyHandler: " + response.body + "\n" + range.output());
+        }
+    }
+
+    /**
+     * Injection reaches the connection that carried {@code /vul/load} through the scan. A
+     * connection accepted later is only covered by the server-channel accept hook, so close the
+     * first connection and speak to the shell over a freshly accepted one.
+     */
+    @ParameterizedTest(name = "{0} new connection")
+    @MethodSource("nettyRanges")
+    void nettyHandlerCoversConnectionsAcceptedAfterInjection(
+            String name, String classpathProperty) throws Exception {
+        try (PlayRange range = PlayRange.start(System.getProperty(classpathProperty))) {
+            inject(range, generator(COMMAND, NETTY_HANDLER, commandParams()));
+            assertTrue(range.output().contains("Netty pipeline(s)"),
+                    "Netty injector did not report a pipeline: " + range.output());
+
+            Response closing = getAndClose(range.baseUrl() + "/health");
+            assertEquals("ok", closing.body, range.output());
+            Thread.sleep(300);
+
+            Response response = get(range.baseUrl() + "/any?"
+                    + COMMAND_PARAM + "=" + urlEncode("echo accepted-$(( 6 * 7 ))"));
+            assertEquals(200, response.status, range.output());
+            assertTrue(response.body.contains("accepted-42"),
+                    "new connection was not intercepted: " + response.body + "\n" + range.output());
+        }
+    }
+
+    private static Map<String, Object> commandParams() {
+        Map<String, Object> params = new LinkedHashMap<String, Object>();
+        params.put("paramName", COMMAND_PARAM);
+        return params;
     }
 
     private static Map<String, Object> godzillaParams() {
@@ -160,12 +234,16 @@ class PlayframeworkShellIntegrationTest {
     }
 
     private static void inject(PlayRange range, MemShellResult result) throws IOException {
+        Response response = deliver(range, result);
+        assertEquals(200, response.status, "injector delivery failed: " + response.body + "\n" + range.output());
+        assertTrue(response.body.startsWith("loaded "), response.body);
+    }
+
+    private static Response deliver(PlayRange range, MemShellResult result) throws IOException {
         assertTrue(result.getInjectorInnerClassBytes() == null || result.getInjectorInnerClassBytes().isEmpty(),
                 "the injector must ship as one class for single-request delivery");
         String payload = Base64.getEncoder().encodeToString(result.getInjectorBytes());
-        Response response = post(range.baseUrl() + "/vul/load", payload, "text/plain");
-        assertEquals(200, response.status, "injector delivery failed: " + response.body + "\n" + range.output());
-        assertTrue(response.body.startsWith("loaded "), response.body);
+        return post(range.baseUrl() + "/vul/load", payload, "text/plain");
     }
 
     private static String urlEncode(String value) {
@@ -179,6 +257,13 @@ class PlayframeworkShellIntegrationTest {
     private static Response get(String url) throws IOException {
         HttpURLConnection connection = (HttpURLConnection) new URL(url).openConnection();
         connection.setRequestMethod("GET");
+        return read(connection);
+    }
+
+    private static Response getAndClose(String url) throws IOException {
+        HttpURLConnection connection = (HttpURLConnection) new URL(url).openConnection();
+        connection.setRequestMethod("GET");
+        connection.setRequestProperty("Connection", "close");
         return read(connection);
     }
 

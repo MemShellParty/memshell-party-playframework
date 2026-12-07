@@ -18,15 +18,15 @@ tasks.withType<JavaCompile>().configureEach {
 dependencies {
     // Host-provided at runtime. Bundling these into the plugin would duplicate class identities
     // and put a second copy of the SPI providers on the host classpath.
-    compileOnly("io.github.reajason:memshell-party-api:3.2.0-SNAPSHOT")
-    compileOnly("io.github.reajason:memshell-party-core:3.2.0-SNAPSHOT")
+    compileOnly("io.github.reajason:memshell-party-api:3.2.0")
+    compileOnly("io.github.reajason:memshell-party-core:3.2.0")
     compileOnly("org.kohsuke.metainf-services:metainf-services:1.11")
     annotationProcessor("org.kohsuke.metainf-services:metainf-services:1.11")
-    // The injector template reflects over Akka/Pekko HTTP types only; nothing is compiled
-    // against them. No runtime dependency is needed inside the plugin jar.
+    // The injector templates reflect over Akka/Pekko HTTP and Netty types only; nothing is
+    // compiled against them. No runtime dependency is needed inside the plugin jar.
 
-    testImplementation("io.github.reajason:memshell-party-api:3.2.0-SNAPSHOT")
-    testImplementation("io.github.reajason:memshell-party-core:3.2.0-SNAPSHOT")
+    testImplementation("io.github.reajason:memshell-party-api:3.2.0")
+    testImplementation("io.github.reajason:memshell-party-core:3.2.0")
     testImplementation(libs.junit.jupiter)
     testRuntimeOnly(libs.junit.platform.launcher)
 }
