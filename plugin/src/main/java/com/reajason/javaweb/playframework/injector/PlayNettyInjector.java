@@ -55,9 +55,9 @@ public final class PlayNettyInjector implements InvocationHandler {
     };
 
     private static final String ANCHOR_HANDLER = "http-handler";
-    private static final String REQUEST_HANDLER = "play-shell";
-    private static final String ACCEPT_HANDLER = "play-shell-accept";
-    private static final String INIT_HANDLER = "play-shell-init";
+    private static final String REQUEST_HANDLER_PREFIX = "play-shell";
+    private static final String ACCEPT_HANDLER_PREFIX = "play-shell-accept";
+    private static final String INIT_HANDLER_PREFIX = "play-shell-init";
 
     private static final int MAX_VISITED = 1000000;
     private static final int MAX_ARRAY_ITEMS = 4096;
@@ -99,6 +99,9 @@ public final class PlayNettyInjector implements InvocationHandler {
     private Object shell;
     private volatile Method shellHandle;
     private volatile Method shellMatches;
+    private String requestHandlerName;
+    private String acceptHandlerName;
+    private String initHandlerName;
     private int installed;
     private int alreadyInstalled;
     private boolean nettyDetected;
@@ -141,6 +144,7 @@ public final class PlayNettyInjector implements InvocationHandler {
                     + "for the Akka/Pekko HTTP backends.", e);
         }
         shell = loadShell();
+        configureHandlerNames();
         scan();
         if (installed == 0 && alreadyInstalled == 0) {
             String provider = nettyProvider();
@@ -192,6 +196,25 @@ public final class PlayNettyInjector implements InvocationHandler {
                     targetLoader, shellBytes, 0, shellBytes.length);
             return shellClass.getDeclaredConstructor().newInstance();
         }
+    }
+
+    /**
+     * Names the Netty handlers after the injected shell class.
+     *
+     * <p>Every injection samples a new shell class name, so two independently injected shells
+     * (say Command and Godzilla) get distinct handler names and can coexist on the same
+     * pipeline, each forwarding requests the other matches. Deriving the suffix from the shell
+     * class instead of the injector instance keeps the name stable for the two instances the
+     * generated static initializer creates, so one delivery still installs a single handler.
+     */
+    private void configureHandlerNames() {
+        String identity = getClassName();
+        if (identity == null || identity.isEmpty()) {
+            identity = getClass().getName();
+        }
+        requestHandlerName = REQUEST_HANDLER_PREFIX + ":" + identity;
+        acceptHandlerName = ACCEPT_HANDLER_PREFIX + ":" + identity;
+        initHandlerName = INIT_HANDLER_PREFIX + ":" + identity;
     }
 
     // ------------------------------------------------------------------
@@ -298,7 +321,7 @@ public final class PlayNettyInjector implements InvocationHandler {
             }
             processedPipelines.add(pipeline);
             Object existing = channelPipelineClass.getMethod("get", String.class)
-                    .invoke(pipeline, REQUEST_HANDLER);
+                    .invoke(pipeline, requestHandlerName);
             if (existing != null) {
                 alreadyInstalled++;
                 return;
@@ -307,7 +330,7 @@ public final class PlayNettyInjector implements InvocationHandler {
             shellHandlers.put(handler, Boolean.TRUE);
             channelPipelineClass
                     .getMethod("addBefore", String.class, String.class, channelHandlerClass)
-                    .invoke(pipeline, ANCHOR_HANDLER, REQUEST_HANDLER, handler);
+                    .invoke(pipeline, ANCHOR_HANDLER, requestHandlerName, handler);
             installed++;
         } catch (Throwable ignored) {
             // one pipeline failing must not abort the remaining ones
@@ -321,7 +344,7 @@ public final class PlayNettyInjector implements InvocationHandler {
             }
             processedPipelines.add(pipeline);
             Object existing = channelPipelineClass.getMethod("get", String.class)
-                    .invoke(pipeline, ACCEPT_HANDLER);
+                    .invoke(pipeline, acceptHandlerName);
             if (existing != null) {
                 alreadyInstalled++;
                 return;
@@ -329,7 +352,7 @@ public final class PlayNettyInjector implements InvocationHandler {
             Object handler = newInboundHandler();
             acceptHandlers.put(handler, Boolean.TRUE);
             channelPipelineClass.getMethod("addFirst", String.class, channelHandlerClass)
-                    .invoke(pipeline, ACCEPT_HANDLER, handler);
+                    .invoke(pipeline, acceptHandlerName, handler);
             installed++;
         } catch (Throwable ignored) {
             // the request pipeline hook may still cover existing connections
@@ -347,14 +370,14 @@ public final class PlayNettyInjector implements InvocationHandler {
                 return;
             }
             Object existing = channelPipelineClass.getMethod("get", String.class)
-                    .invoke(pipeline, INIT_HANDLER);
+                    .invoke(pipeline, initHandlerName);
             if (existing != null) {
                 return;
             }
             Object handler = newInboundHandler();
             initHandlers.put(handler, Boolean.TRUE);
             channelPipelineClass.getMethod("addFirst", String.class, channelHandlerClass)
-                    .invoke(pipeline, INIT_HANDLER, handler);
+                    .invoke(pipeline, initHandlerName, handler);
         } catch (Throwable ignored) {
             // the connection was likely already registered; the scan covered it if reachable
         }
@@ -435,7 +458,7 @@ public final class PlayNettyInjector implements InvocationHandler {
             installRequestHandler(pipeline);
             try {
                 channelPipelineClass.getMethod("remove", String.class)
-                        .invoke(pipeline, INIT_HANDLER);
+                        .invoke(pipeline, initHandlerName);
             } catch (Throwable ignored) {
                 // already gone
             }

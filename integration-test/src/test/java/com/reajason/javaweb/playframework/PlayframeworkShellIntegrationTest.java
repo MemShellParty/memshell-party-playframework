@@ -197,6 +197,41 @@ class PlayframeworkShellIntegrationTest {
         }
     }
 
+    /**
+     * Two tools behind the same shell type must coexist on the same Play Netty pipelines: the
+     * first shell forwards requests it does not match, so the second shell still answers.
+     */
+    @ParameterizedTest(name = "{0} command then godzilla")
+    @MethodSource("nettyRanges")
+    void nettyHandlerSupportsMultipleShellsOnOnePipeline(
+            String name, String classpathProperty) throws Exception {
+        try (PlayRange range = PlayRange.start(System.getProperty(classpathProperty))) {
+            inject(range, generator(COMMAND, NETTY_HANDLER, commandParams()));
+            Response command = get(range.baseUrl() + "/any?" + COMMAND_PARAM + "="
+                    + urlEncode("echo command-$(( 21 * 2 ))"));
+            assertEquals(200, command.status, range.output());
+            assertTrue(command.body.contains("command-42"),
+                    "command shell did not answer before the second injection: "
+                            + command.body + "\n" + range.output());
+
+            inject(range, generator(GODZILLA, NETTY_HANDLER, godzillaParams()));
+            try (GodzillaTestClient client = new GodzillaTestClient(
+                    range.baseUrl() + "/", GODZILLA_KEY, GODZILLA_PASS, HEADER_NAME, HEADER_VALUE)) {
+                assertTrue(client.start(),
+                        "godzilla shell did not start after the command shell\n" + range.output());
+                assertTrue(client.test(),
+                        "godzilla shell did not answer after the command shell\n" + range.output());
+            }
+
+            Response after = get(range.baseUrl() + "/any?" + COMMAND_PARAM + "="
+                    + urlEncode("echo still-$(( 40 + 2 ))"));
+            assertEquals(200, after.status, range.output());
+            assertTrue(after.body.contains("still-42"),
+                    "command shell stopped answering after the second injection: "
+                            + after.body + "\n" + range.output());
+        }
+    }
+
     private static Map<String, Object> commandParams() {
         Map<String, Object> params = new LinkedHashMap<String, Object>();
         params.put("paramName", COMMAND_PARAM);

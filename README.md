@@ -18,7 +18,9 @@ Play Framework 服务端插件，同时提供 Godzilla 与 Command 两类内存�
 HTTP 流后端。`NettyHandler` 走另一条注入路径：Play 的 Netty 后端不经过 Akka/Pekko 流的
 `MapAsync` 阶段，注入器直接挂接 Netty `ChannelPipeline`。三种类型的 shell 同样按请求对象
 （`io.netty.*` / `akka.*` / `org.apache.pekko.*`）在运行期分派，因此 Godzilla 与 Command
-两套工具只需维护一份 shell 实现。
+两套工具只需维护一份 shell 实现。Netty handler 的名字按注入的 shell 类名派生，所以同一个
+业务上可以先后注入多个 `NettyHandler`（例如先 Command 再 Godzilla）而不互相覆盖：每个
+handler 只处理自己命中的请求，其余继续向后传递。
 
 插件通过 `getToolMappingOverrides()` 把这三个类型挂到内置工具上，不注册新的工具名，界面里的
 配置项与宿主自带工具完全一致。
@@ -51,6 +53,9 @@ HTTP 流后端。`NettyHandler` 走另一条注入路径：Play 的 Netty 后端
 - `commandShellExecutes`：四种后端上表单参数与查询参数都能执行命令并回显。
 - `nettyHandlerCoversConnectionsAcceptedAfterInjection`：注入后关闭投递连接，再向新接受的
   连接发命令，验证服务端 accept 钩子覆盖了注入之后建立的连接。
+- `nettyHandlerSupportsMultipleShellsOnOnePipeline`：先注入 Command 的 `NettyHandler`，再注入
+  Godzilla 的 `NettyHandler`，两者在同一 pipeline 上共存；Godzilla 应答后 Command 仍然可用。
+  旧版本第二次注入会打印 `injected into 0 ... already installed`，第二个 shell 永远收不到请求。
 - `selectingNettyHandlerOnAnAkkaBackendFailsLoudly` 与
   `selectingAkkaHandlerOnANettyBackendFailsLoudly`：后端与 shellType 不匹配时投递入口返回
   500，错误信息点名应使用的类型。旧版本在这里会打印 `injected into 0 ...` 后仍然成功返回，
